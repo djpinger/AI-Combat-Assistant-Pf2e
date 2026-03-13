@@ -21,12 +21,29 @@ const FLAGS = {
     PERMANENT_NOTES: 'permanentNotes',         // Stores permanent player notes for the AI (on Actor)
 };
 
+// --- Utility: v13 Hook Compatibility ---
+
+/**
+ * Normalizes the html parameter passed to Foundry render hooks.
+ * In Foundry v13, hooks pass an HTMLElement; in v12 they passed a jQuery object.
+ * Returns a jQuery object in either case so existing code works unchanged.
+ * @param {jQuery|HTMLElement|HTMLElement[]} html
+ * @returns {jQuery}
+ */
+function normalizeHtml(html) {
+    if (html instanceof jQuery) return html;
+    if (html instanceof HTMLElement) return $(html);
+    if (Array.isArray(html) && html.length > 0) return $(html[0]);
+    return $(html);
+}
+
 // --- Hooks ---
 
 // Hook to scroll chat log to the bottom on new messages
-Hooks.on('renderChatMessage', (message, html, data) => {
+Hooks.on('renderChatMessageHTML', (message, html, data) => {
     // Check if the chat log exists and is visible
-    const chatLog = ui.chat?.element?.find("#chat-log")?.[0];
+    // v13: ui.chat.element is an HTMLElement; use getElementById instead of .find()
+    const chatLog = document.getElementById('chat-log');
     if (chatLog) {
         // Check if the user isn't scrolled up significantly
         const userScrolledUp = chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight > 100;
@@ -658,12 +675,12 @@ async function _updateMAPBasedOnTrait(actor, actionTraits) {
 
 Hooks.once('init', () => {
     console.log("PF2e AI Combat Assistant | Initializing Module");
+    registerSettings(); // Register settings in init (v13 best practice)
+    console.log("PF2e AI Combat Assistant | Settings Initialized");
 });
 
 Hooks.once('ready', () => {
     console.log("PF2e AI Combat Assistant | Foundry Ready");
-    registerSettings();
-    console.log("PF2e AI Combat Assistant | Settings Initialized");
 });
 
 // Hooks.on('createCombat', ...) // Removed - Designation now handled in renderCombatTracker
@@ -763,7 +780,8 @@ Hooks.on('updateCombat', async (combat, updateData, options, userId) => {
     }
 });
 
-Hooks.on('renderChatMessage', (message, html, data) => {
+Hooks.on('renderChatMessageHTML', (message, html, data) => {
+    html = normalizeHtml(html); // v13 compat: ensure jQuery object
     // Prevent duplicate listeners
     const listenerFlagAttribute = `data-ai-listeners-added-${message.id}`;
     if (html.attr(listenerFlagAttribute)) return;
@@ -3565,7 +3583,7 @@ const followUpAction = isComboSetup ? comboSetupMatch[1].trim() : null;
 
     // --- Self Info ---
     const permanentNotes = actor.getFlag(MODULE_ID, FLAGS.PERMANENT_NOTES) || ''; // Get permanent notes
-    const selfHp = actor.system.attributes?.hp; const selfHpPercent = (selfHp?.max > 0) ? Math.round((selfHp.value / selfHp.max) * 100) : (selfHp?.value > 0 ? 1 : 0); const selfAc = actor.system.attributes.ac?.value; const selfSpeed = actor.system.attributes.speed; const selfSpeedString = selfSpeed?.total ? `${selfSpeed.total}ft` : (selfSpeed?.value ? `${selfSpeed.value}ft` : '?'); const selfFocusPoints = actor.system.resources?.focus; const formatDefense = (items) => items?.map(item => `${item.type} ${item.value}${item.label ? ` (${item.label})` : ''}`).join(', ') || 'None'; const resistances = formatDefense(actor.system.attributes?.resistances); const weaknesses = formatDefense(actor.system.attributes?.weaknesses); const immunities = actor.system.attributes?.immunities?.map(i => i.typeLabel || i.type).join(', ') || 'None';
+    const selfHp = actor.system.attributes?.hp; const selfHpPercent = (selfHp?.max > 0) ? Math.round((selfHp.value / selfHp.max) * 100) : (selfHp?.value > 0 ? 1 : 0); const selfAc = actor.system.attributes.ac?.value; const selfSpeeds = actor.system.movement?.speeds ?? actor.system.attributes?.speed; const selfLandSpeed = Array.isArray(selfSpeeds) ? selfSpeeds.find(s => s.type === 'land') : selfSpeeds; const selfSpeedString = selfLandSpeed?.total ? `${selfLandSpeed.total}ft` : (selfLandSpeed?.value ? `${selfLandSpeed.value}ft` : '?'); const selfFocusPoints = actor.system.resources?.focus; const formatDefense = (items) => items?.map(item => `${item.type} ${item.value}${item.label ? ` (${item.label})` : ''}`).join(', ') || 'None'; const resistances = formatDefense(actor.system.attributes?.resistances); const weaknesses = formatDefense(actor.system.attributes?.weaknesses); const immunities = actor.system.attributes?.immunities?.map(i => i.typeLabel || i.type).join(', ') || 'None';
     let activeStance = { name: "None", desc: null }; try { const stanceEffectItem = actor.itemTypes.effect.find(eff => eff.name.startsWith("Stance:")); if (stanceEffectItem) { activeStance.name = stanceEffectItem.name.replace(/^Stance:\s*/, ''); /* Removed "Stance: " prefix and description */ } } catch (stanceError) { console.warn("AI GatherState: Error processing stance:", stanceError); }
     let sensesString = 'Normal'; try { const sensesData = actor.system.attributes?.senses; if (sensesData && typeof sensesData === 'object') { const sensesList = Object.entries(sensesData).filter(([key, sense]) => sense && typeof sense === 'object' && sense.value > 0 && key !== 'special').map(([key, sense]) => { const label = sense.label || key.charAt(0).toUpperCase() + key.slice(1); const value = sense.value || ''; const unit = sense.unit || (key === 'darkvision' || key === 'low-light-vision' ? '' : ' feet'); const type = sense.type ? ` (${sense.type})` : ''; return `${label}${value ? ' ' + value : ''}${unit}${type}`.trim(); }); if (sensesList.length > 0) sensesString = sensesList.join(', '); } } catch (senseError) { sensesString = 'Error Processing Senses'; }
     let selfFormattedConditions = [];
@@ -4909,7 +4927,7 @@ function craftSingleActionPrompt(combatant, gameState, turnState, skippedAction 
  
     // Assemble Prompt Sections
     let promptSections = [];
-    promptSections.push(`
+    promptSections.push(`/no_think
 You are ${actor.name}, a ${actor.ancestry?.name || ''} ${actor.class?.name || 'character'} (Size: ${gameState.self?.size || '?'}). It is your turn in combat.
 ${gameState.self.permanentNotes ? `
 **--- Player Provided Character Notes ---**
@@ -5108,7 +5126,18 @@ async function callLLM(prompt, apiKey, endpoint, model = "gpt-4o") {
     try {
         const response = await fetch(endpoint, {
             method: 'POST', headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
-            body: JSON.stringify({ model: model, messages: [{ role: "user", content: prompt }], temperature: 0.6, max_tokens: 180, stop: null }) // Note: max_tokens might be low for some models/tasks
+            body: JSON.stringify({
+                model: model,
+                messages: [
+                    {
+                        role: "system",
+                        content: "You are a tactical combat AI for a tabletop RPG. Respond ONLY in the exact structured format specified. Do not include any preamble, chain-of-thought, reasoning, or text outside the specified output fields (ACTION, TARGET, COST, Rationale, NARRATIVE)."
+                    },
+                    { role: "user", content: prompt }
+                ],
+                temperature: 0.6,
+                max_tokens: 500        // Increased: 180 was too low for models that reason before outputting
+            })
         });
 
         if (!response.ok) {
@@ -5773,6 +5802,7 @@ function registerSettings() {
  * @param {object} data Data used to render the tracker.
  */
 function onRenderCombatTracker(tracker, html, data) {
+    html = normalizeHtml(html); // v13 compat: ensure jQuery object
     if (!game.user.isGM) return; // Only GM can see/use these controls
 
     const combat = tracker.viewed; // Get the combat being viewed
@@ -6064,10 +6094,11 @@ Hooks.once('ready', () => { // Keep existing ready hook content
     Hooks.on('renderCombatTracker', onRenderCombatTracker);
 
     Hooks.on('renderActorSheetPF2eCharacter', (sheet, html, data) => {
+        html = normalizeHtml(html); // v13 compat: ensure jQuery object
         console.log("PF2e AI Combat Assistant | renderActorSheetPF2eCharacter hook fired for:", sheet.actor.name); // DEBUG LOG 1
 
         // sheet: The ActorSheet instance
-        // html: jQuery object representing the sheet's HTML content
+        // html: jQuery/HTMLElement representing the sheet's HTML content (normalized above)
         // data: The data object used to render the sheet (contains actor data)
 
         // 1. Define your module ID and flag key
